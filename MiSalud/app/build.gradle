@@ -1,0 +1,24 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.misalud'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.misalud'
+        minSdk 26
+        targetSdk 34
+        versionCode 14
+        versionName '7.2'
+    }
+    signingConfigs {
+        debug {
+            storeFile file('misalud.keystore')
+            storePassword 'android'
+            keyAlias 'misalud'
+            keyPassword 'android'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

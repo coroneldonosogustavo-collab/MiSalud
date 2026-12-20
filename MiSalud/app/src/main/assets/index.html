@@ -61,7 +61,7 @@ const KEY='misalud';
 let db={p:{sex:'',year:'',height:'',neck:'',waist:'',hip:'',arm:'',chest:'',thigh:''},weights:[],bp:[],acts:[],rem:{on:true,time:'08:00'}};
 try{Object.assign(db,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
 db.meals=db.meals||[];db.dishes=db.dishes||[];db.foods=db.foods||[];
-db.cfg=Object.assign({gkey:'',model:'gemini-flash-latest',ukey:'',deficit:400,act:1.55},db.cfg||{});
+db.cfg=Object.assign({gkey:'',qkey:'',qmodel:'qwen/qwen3.8-27b',model:'gemini-flash-latest',ukey:'',deficit:400,act:1.55},db.cfg||{});
 let tab=0,mode='gps';
 const $=i=>document.getElementById(i);
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){alert('No se pudo guardar')}};
@@ -265,12 +265,39 @@ function http(method,url,headers,body){
   });
 }
 async function gemini(parts){
+  try{return await geminiOnly(parts)}
+  catch(e){
+    if(e.fb&&db.cfg.qkey.trim()){busy='Gemini no pudo; probando la IA de respaldo…';paint();return await groq(parts)}
+    throw e;
+  }
+}
+async function groq(parts){
+  const content=parts.map(p=>p.text!=null?{type:'text',text:p.text}:{type:'image_url',image_url:{url:'data:'+p.inlineData.mimeType+';base64,'+p.inlineData.data}});
+  const r=await http('POST','https://api.groq.com/openai/v1/chat/completions',{'Content-Type':'application/json','Authorization':'Bearer '+db.cfg.qkey.trim()},
+    JSON.stringify({model:db.cfg.qmodel.trim()||'qwen/qwen3.8-27b',messages:[{role:'user',content}],response_format:{type:'json_object'},temperature:0.2}));
+  if(r.status!==200){let m='';try{m=JSON.parse(r.text).error.message}catch(e){m=String(r.text).slice(0,120)}throw new Error('La IA de respaldo también falló ('+r.status+': '+m.slice(0,100)+').')}
+  try{
+    let t=JSON.parse(r.text).choices[0].message.content||'';
+    t=t.replace(/<think>[\s\S]*?<\/think>/g,'');
+    const a=t.indexOf('{'),b=t.lastIndexOf('}');
+    return JSON.parse(t.slice(a,b+1));
+  }catch(e){throw new Error('La IA de respaldo respondió algo que no pude leer.')}
+}
+async function geminiOnly(parts){
   const key=db.cfg.gkey.trim();
   if(!key)throw new Error('Falta la clave de Gemini. Pégala en Ajustes, abajo.');
   const model=db.cfg.model.trim()||'gemini-flash-latest';
-  const r=await http('POST','https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',
-    {'Content-Type':'application/json','x-goog-api-key':key},
-    JSON.stringify({contents:[{parts}],generationConfig:{responseMimeType:'application/json',temperature:0.2}}));
+  const body=JSON.stringify({contents:[{parts}],generationConfig:{responseMimeType:'application/json',temperature:0.2}});
+  const baseBusy=busy;let r;
+  for(let t=0;t<4;t++){
+    r=await http('POST','https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',
+      {'Content-Type':'application/json','x-goog-api-key':key},body);
+    if(![500,502,503,504].includes(r.status)||t===3)break;
+    busy='La IA está saturada, reintentando ('+(t+1)+'/3)…';paint();
+    await new Promise(z=>setTimeout(z,4000*(t+1)));
+  }
+  busy=baseBusy;
+  if([500,502,503,504].includes(r.status)){const er=new Error('La IA de Google sigue saturada. Prueba en unos minutos o usa 🔎 Buscar a mano.');er.fb=1;throw er}
   if(r.status!==200){
     let m='';try{m=JSON.parse(r.text).error.message}catch(e){m=String(r.text).slice(0,140)}
     if(r.status===-3)throw new Error('La IA funciona solo en el teléfono.');
@@ -278,7 +305,7 @@ async function gemini(parts){
     if(r.status===400&&/api key/i.test(m))throw new Error('La clave de Gemini no es válida. Revísala en Ajustes.');
     if(r.status===401||r.status===403)throw new Error('Google rechazó la clave o no da acceso gratuito aquí ('+m.slice(0,100)+').');
     if(r.status===404)throw new Error('El modelo "'+model+'" ya no existe. Cámbialo en Ajustes (prueba gemini-flash-latest).');
-    if(r.status===429)throw new Error('Llegaste al límite gratuito de Google. Espera un rato o intenta mañana.');
+    if(r.status===429){const er=new Error('Llegaste al límite gratuito de Google. Espera un rato o intenta mañana.');er.fb=1;throw er}
     throw new Error('Error '+r.status+': '+m.slice(0,140));
   }
   try{
@@ -457,6 +484,9 @@ function food(){
    <button class="soft sm" onclick="window.Android&&Android.openUrl('https://aistudio.google.com/apikey')">Crear mi clave en Google AI Studio</button>
    <small>Entra con tu cuenta de Google, toca <b>Create API key</b>, copia la clave y pégala arriba. Se guarda solo en tu teléfono. Las fotos se envían a Google para analizarlas.</small>
    <label style="margin-top:10px">Modelo de IA</label><input value="${esc(db.cfg.model)}" onchange="db.cfg.model=this.value.trim()||'gemini-flash-latest';save()">
+   <label style="margin-top:10px">Clave de respaldo Groq (opcional, gratis)</label><input value="${esc(db.cfg.qkey)}" placeholder="gsk_..." autocomplete="off" onchange="db.cfg.qkey=this.value.trim();save()">
+   <button class="soft sm" onclick="window.Android&&Android.openUrl('https://console.groq.com/keys')">Crear mi clave en Groq</button>
+   <small>Se usa solo si Gemini está saturado o llegó a su límite. Las fotos se envían a Groq en ese caso.</small>
    <label style="margin-top:10px">Clave USDA (opcional)</label><input value="${esc(db.cfg.ukey)}" placeholder="Vacío = clave de prueba" autocomplete="off" onchange="db.cfg.ukey=this.value.trim();save()">
    <button class="soft sm" onclick="window.Android&&Android.openUrl('https://fdc.nal.usda.gov/api-key-signup')">Crear clave USDA gratis</button>
    <small>La clave de prueba permite pocas búsquedas por hora; una propia es gratis.</small>
@@ -814,6 +844,19 @@ function fromWatch(start,kind){
   wdraft={start:+start,date:iso(new Date(e.start)),min:Math.max(1,Math.round((e.end-e.start)/60000)),kcal:e.kcal||'',hr:e.hr||''};
   mode=kind;formOpen=true;render();scrollTo(0,0);
 }
+
+function exRow(){
+  const g=mode==='gym';
+  return `<div class="exr" style="display:grid;grid-template-columns:minmax(0,1fr) 62px 66px 22px;gap:5px;margin:6px 0;align-items:end"><div><label>Ejercicio</label><input class="exn" placeholder="${g?'Press de banca':'Flexiones'}"></div><div><label>Reps</label><input class="exp" placeholder="${g?'4x10':'4x15'}"></div><div><label>Carga</label><input class="exc" placeholder="${g?'40 kg':'—'}"></div><button class="x" type="button" onclick="this.parentNode.remove()" style="margin-bottom:6px">✕</button></div>`;
+}
+function addEx(){const d=document.getElementById('exs');if(!d)return;d.insertAdjacentHTML('beforeend',exRow());const n=d.querySelectorAll('.exn');n[n.length-1].focus()}
+function exNotes(){
+  return [...document.querySelectorAll('#exs .exr')].map(r=>{
+    const v=c=>(r.querySelector(c)?.value||'').trim();
+    const n=v('.exn'),p=v('.exp'),c=v('.exc');
+    return n?[n,p,c].filter(Boolean).join(' · '):'';
+  }).filter(Boolean).join('\n');
+}
 function activity(){
   if(!exLoaded){exLoaded=true;setTimeout(refreshHealth,300)}
   if(mode==='timer')return modes()+timerCard();
@@ -824,7 +867,8 @@ function activity(){
     const d=wdraft||{};
     form=`<h2>${mode==='gym'?'Gimnasio':'Calistenia'}</h2>${wdraft?`<small style="margin:0 0 8px">⌚ Del reloj · ${nice(d.date)}. Revisa los datos y añade tus ejercicios.</small>`:''}<div class="grid"><div><label>Minutos</label><input id="min" inputmode="numeric" value="${d.min||''}"></div><div><label>Intensidad</label><select id="level"><option value="0">Suave</option><option value="1" selected>Media</option><option value="2">Intensa</option></select></div><div><label>Calorías (opcional)</label><input id="kcal" inputmode="numeric" value="${d.kcal||''}"></div><div><label>Latidos promedio (opcional)</label><input id="hr" inputmode="numeric" value="${d.hr||''}"></div></div>
   <small style="margin-top:6px">Si dejas las calorías vacías, se calculan con tu peso.</small>
-  <label style="margin-top:10px">Ejercicios (uno por línea: nombre, series x repeticiones, peso)</label><textarea id="notes" rows="4" style="width:100%;border:1px solid #e6ddd6;border-radius:10px;padding:11px;font:inherit" placeholder="${mode==='gym'?'Press de banca 4x10 40 kg':'Flexiones 4x15'}"></textarea><button onclick="addAct()">Guardar sesión</button><button class="soft" onclick="cancelForm()">Cancelar</button>`;
+  <div id="exs" style="margin-top:6px">${exRow()}</div><button class="soft" type="button" onclick="addEx()">＋ Añadir ejercicio</button>
+  <button onclick="addAct()">Guardar sesión</button><button class="soft" onclick="cancelForm()">Cancelar</button>`;
   }
   const reg=(mode==='gym'||mode==='cali')&&!wdraft&&!formOpen
     ?`<div class="card"><h2>Registro</h2><button onclick="formOpen=true;render()">＋ Registrar a mano</button><small>Si tu reloj lo registró solo, no lo toques: aparece abajo en "Entrenamientos del reloj" y desde ahí lo completas.</small></div>`
@@ -904,7 +948,7 @@ function addAct(){
   if(!kg&&!kc)return alert('Primero registra tu peso en Mis datos: se usa para calcular las calorías.');
   if(!min||min>1000)return alert('Escribe los minutos');
   if(mode==='cinta'&&(!km||km/min*60>30))return alert('Revisa la distancia en km');
-  const a={type:mode,date:wdraft?wdraft.date:today(),min,km,steps:Math.round(num($('steps')?.value)),hr:Math.round(num($('hr')?.value)),notes:($('notes')?.value||'').trim(),kcal:kc||kcalFor(mode,min,km,+($('level')?.value||0),kg)};
+  const a={type:mode,date:wdraft?wdraft.date:today(),min,km,steps:Math.round(num($('steps')?.value)),hr:Math.round(num($('hr')?.value)),notes:exNotes(),kcal:kc||kcalFor(mode,min,km,+($('level')?.value||0),kg)};
   if(wdraft)a.wstart=wdraft.start;
   db.acts.push(a);wdraft=null;formOpen=false;
   save();render();

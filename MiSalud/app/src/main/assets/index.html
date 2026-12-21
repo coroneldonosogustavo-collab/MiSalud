@@ -60,7 +60,7 @@ nav button.on{background:#ff7417;color:#fff;box-shadow:0 3px 10px #ff741755}
 const KEY='misalud';
 let db={p:{sex:'',year:'',height:'',neck:'',waist:'',hip:'',arm:'',chest:'',thigh:''},weights:[],bp:[],acts:[],rem:{on:true,time:'08:00'}};
 try{Object.assign(db,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
-db.meals=db.meals||[];db.dishes=db.dishes||[];db.foods=db.foods||[];
+db.mhist=db.mhist||[];db.meals=db.meals||[];db.dishes=db.dishes||[];db.foods=db.foods||[];
 db.cfg=Object.assign({gkey:'',qkey:'',qmodel:'qwen/qwen3.8-27b',model:'gemini-flash-latest',ukey:'',deficit:400,act:1.55},db.cfg||{});
 let tab=0,mode='gps';
 const $=i=>document.getElementById(i);
@@ -571,7 +571,8 @@ function bodyCard(){
      <circle cx="${x}" cy="${y}" r="${on?10:8}" fill="${on?'#ff7417':'#fff'}" stroke="#ff7417" stroke-width="3"/>
      <text x="${lx}" y="${ly-9}" text-anchor="${an}" font-size="11" fill="#7a746d">${n}</text>
      <text x="${lx}" y="${ly+8}" text-anchor="${an}" font-size="16" font-weight="bold" fill="${v?'#2a2a2a':'#ff7417'}">${v?esc(v):'+'}</text>
-     <rect x="${side==='L'?0:236}" y="${ly-26}" width="64" height="42" fill="transparent"/></g>`;
+     ${mDelta(k,lx,ly+22,an)}
+     <rect x="${side==='L'?0:236}" y="${ly-26}" width="64" height="56" fill="transparent"/></g>`;
   }
   const m=MPTS.find(p=>p[0]===selM);
   const panel=m?`<label style="margin-top:6px">${m[1]} (cm)</label><input id="mi" inputmode="decimal" value="${esc(db.p[m[0]])}" onchange="setM('${m[0]}',this.value)"><small>${m[6]}</small>`
@@ -583,10 +584,52 @@ function bodyCard(){
    <line x1="200" y1="92" x2="232" y2="200" stroke="#ff7417" stroke-width="22" stroke-linecap="round"/><line x1="200" y1="92" x2="232" y2="200" stroke="#fde7d8" stroke-width="18" stroke-linecap="round"/>
    <line x1="130" y1="244" x2="122" y2="396" stroke="#ff7417" stroke-width="34" stroke-linecap="round"/><line x1="130" y1="244" x2="122" y2="396" stroke="#fde7d8" stroke-width="30" stroke-linecap="round"/>
    <line x1="170" y1="244" x2="178" y2="396" stroke="#ff7417" stroke-width="34" stroke-linecap="round"/><line x1="170" y1="244" x2="178" y2="396" stroke="#fde7d8" stroke-width="30" stroke-linecap="round"/>
-   ${g}</svg>${panel}`;
+   ${g}</svg>${panel}${mhistCard()}`;
 }
 function pickM(k){selM=k;$('bodyc').innerHTML=bodyCard();setTimeout(()=>$('mi')?.focus(),50)}
-function setM(k,v){setP(k,v);$('bodyc').innerHTML=bodyCard()}
+function setM(k,v){setP(k,v);saveMeas(true)}
+
+/* ---------- historial de medidas ---------- */
+const MKEYS=MPTS.map(p=>p[0]),MNAME=Object.fromEntries(MPTS.map(p=>[p[0],p[1]]));
+let mmetric='waist';
+function mvals(){const o={};MKEYS.forEach(k=>{const v=num(db.p[k]);if(v)o[k]=v});return o}
+function saveMeas(quiet){
+  const v=mvals();if(!Object.keys(v).length){if(!quiet)alert('Anota al menos una medida.');return}
+  db.mhist=db.mhist.filter(x=>x.date!==today()).concat(Object.assign({date:today()},v)).sort((a,b)=>a.date<b.date?-1:1);
+  save();$('bodyc').innerHTML=bodyCard();
+}
+const mSeries=k=>db.mhist.filter(x=>x[k]!=null);
+function mGood(k,d){return (k==='waist'||k==='hip')?(d<0?'#0b6b52':'#a12828'):'#7d756f'}
+const fmtD=d=>(d>0?'+':'')+(Math.round(d*10)/10);
+function mDelta(k,x,y,an){
+  const h=mSeries(k);if(h.length<2)return '';
+  const d=h.at(-1)[k]-h.at(-2)[k];if(!d)return `<text x="${x}" y="${y}" text-anchor="${an}" font-size="11" fill="#7d756f">= igual</text>`;
+  return `<text x="${x}" y="${y}" text-anchor="${an}" font-size="11" font-weight="bold" fill="${mGood(k,d)}">${d<0?'▼':'▲'} ${fmtD(d).replace(/^[+-]/,'')}</text>`;
+}
+function mhistCard(){
+  const n=db.mhist.length;
+  const btn=`<button style="margin-top:12px" onclick="saveMeas()">📌 Guardar medidas de hoy en el historial</button><small>Al anotar una medida se guarda sola con la fecha de hoy. Usa este botón si hoy te mediste y los números no cambiaron.</small>`;
+  if(!n)return btn;
+  const chips=`<div class="pick" style="margin-top:14px">${MPTS.map(p=>`<button class="${mmetric===p[0]?'on':''}" onclick="mmetric='${p[0]}';$('bodyc').innerHTML=bodyCard()">${p[1]}</button>`).join('')}</div>`;
+  const d=mSeries(mmetric).slice(-12);
+  let chart='<small>Con dos registros de esta medida verás la gráfica.</small>';
+  if(d.length>=2){
+    const v=d.map(x=>x[mmetric]),lo=Math.min(...v)-1,hi=Math.max(...v)+1;
+    const pt=d.map((x,i)=>[20+i*320/(d.length-1),100-(x[mmetric]-lo)/(hi-lo)*80]);
+    chart=`<svg viewBox="0 0 360 125"><polyline fill="none" stroke="#ff7417" stroke-width="3" points="${pt.join(' ')}"/>${pt.map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="4" fill="#ff7417"/>`).join('')}<text x="8" y="120" font-size="11" fill="#7d756f">${nice(d[0].date)} · ${d[0][mmetric]} cm</text><text x="352" y="120" font-size="11" text-anchor="end" fill="#7d756f">${nice(d.at(-1).date)} · ${d.at(-1)[mmetric]} cm</text></svg>`;
+  }
+  let cmp='';
+  const first=db.mhist[0].date,last=db.mhist.at(-1).date;
+  if(first!==last){
+    const days=Math.round((new Date(last)-new Date(first))/864e5);
+    const rows=MPTS.map(([k,nm])=>{const h=mSeries(k);if(h.length<2)return '';const a=h[0][k],b=h.at(-1)[k],dd=b-a;
+      return `<div class="row"><span>${nm}</span><span style="color:#7d756f">${a} → <b style="color:#2b2623">${b}</b></span><b style="color:${mGood(k,dd)}">${dd?fmtD(dd)+' cm':'igual'}</b></div>`}).join('');
+    cmp=`<h2 style="margin-top:16px;font-size:15px">Antes y ahora</h2><small style="margin:0 0 4px">${nice(first)} frente a ${nice(last)} · ${days} días. Verde = va bien (cintura y cadera bajan). En pecho, brazo y muslo, subir puede ser músculo.</small>${rows}`;
+  }
+  const list=db.mhist.slice().reverse().slice(0,6).map(x=>`<div class="row"><span>${nice(x.date)}</span><span style="color:#7d756f;font-size:12px">${MKEYS.filter(k=>x[k]!=null).map(k=>MNAME[k].slice(0,3)+' '+x[k]).join(' · ')}</span><button class="x" onclick="delM('${x.date}')">✕</button></div>`).join('');
+  return btn+`<h2 style="margin-top:18px;font-size:15px">Historial de medidas</h2>${chips}${chart}${cmp}<h2 style="margin-top:16px;font-size:15px">Registros</h2>${list}`;
+}
+function delM(d){if(!confirm('¿Borrar este registro de medidas?'))return;db.mhist=db.mhist.filter(x=>x.date!==d);save();$('bodyc').innerHTML=bodyCard()}
 
 /* ---------- fotos de progreso (se guardan solo en el teléfono) ---------- */
 const POSES=[['frente','Frente'],['lado','Lado'],['espalda','Espalda']];
@@ -964,5 +1007,6 @@ function render(){
   if(tab===2&&mode==='gps'){refresh();buildRun();timer=setInterval(tick,1000)}
 }
 if(!db.history?.length&&db.weights.length)snapshot();
+if(!db.mhist.length&&Object.keys(mvals()).length){db.mhist=[Object.assign({date:today()},mvals())];save()}
 render();pushRem();refreshHealth();
 </script></body></html>
